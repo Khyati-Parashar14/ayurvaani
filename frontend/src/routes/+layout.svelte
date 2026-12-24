@@ -46,7 +46,7 @@
     await supabase.auth.signOut();
     userEmail = null;
     userRole = null;
-    goto('/login');
+    goto('/');
   }
 
   const isHome = $derived($page.url.pathname === '/');
