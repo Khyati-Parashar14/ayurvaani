@@ -12,10 +12,12 @@
   let userEmail = $state<string | null>(null);
   let userRole = $state<string | null>(null);
 
-  async function syncUser() {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
+  async function syncUser(sessionOverride?: any) {
+    let session = sessionOverride;
+    if (session === undefined) {
+      const { data } = await supabase.auth.getSession();
+      session = data.session;
+    }
     if (!session) {
       userEmail = null;
       userRole = null;
@@ -23,7 +25,7 @@
     }
     userEmail = session.user.email || null;
     try {
-      const profile = await apiRequest('/auth/me');
+      const profile = await apiRequest('/auth/me', {}, session.access_token);
       userRole = profile.role;
     } catch {
       userRole = null;
@@ -34,8 +36,8 @@
     syncUser();
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(() => {
-      syncUser();
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      syncUser(session);
     });
     return () => subscription.unsubscribe();
   });

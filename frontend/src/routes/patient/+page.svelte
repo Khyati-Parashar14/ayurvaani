@@ -236,10 +236,18 @@
     wizardStep = triageLevel === 'emergency' ? 4 : 1;
   });
 
+  function normalizePhoneDigits(raw: string): string {
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) {
+      return digits.slice(2);
+    }
+    return digits;
+  }
+
   function resolveLoginIdentifier(raw: string): string {
     const trimmed = raw.trim();
     if (trimmed.includes('@')) return trimmed;
-    const digits = trimmed.replace(/\D/g, '');
+    const digits = normalizePhoneDigits(trimmed);
     return `patient.${digits}@kiosk.ayurvaani.in`;
   }
 
@@ -247,14 +255,16 @@
     e.preventDefault();
     authLoading = true;
     errorMsg = '';
+    successMsg = '';
     try {
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: resolveLoginIdentifier(authEmail),
         password: authPassword,
       });
       if (error) throw error;
       authenticated = true;
-      await loadData();
+      const token = data.session?.access_token;
+      await loadData(token);
       wizardStep = triageLevel === 'emergency' ? 4 : 3;
     } catch (err: any) {
       errorMsg = err?.message || 'Sign in failed.';
@@ -267,7 +277,16 @@
     e.preventDefault();
     authLoading = true;
     errorMsg = '';
-    const digits = regPhone.replace(/\D/g, '');
+    successMsg = '';
+    const digits = normalizePhoneDigits(regPhone);
+    if (!authEmail.trim() && digits.length < 10) {
+      errorMsg = isHindi()
+        ? 'कृपया कम से कम 10 अंकों का वैध फ़ोन नंबर दर्ज करें।'
+        : 'Please enter a valid 10-digit phone number.';
+      authLoading = false;
+      return;
+    }
+
     const effectiveEmail =
       authEmail.trim() || `patient.${digits || Date.now()}@kiosk.ayurvaani.in`;
     try {
@@ -281,22 +300,46 @@
           },
         },
       });
-      if (error) throw error;
+      if (error) {
+        if (/already registered/i.test(error.message)) {
+          authEmail = authEmail.trim() || digits;
+          authMode = 'returning';
+          errorMsg = isHindi()
+            ? 'यह फ़ोन/ईमेल पहले से पंजीकृत है। कृपया साइन इन करें।'
+            : 'This phone number or email is already registered. Please sign in below.';
+          return;
+        }
+        throw error;
+      }
 
       if (data.session) {
-        await apiRequest('/auth/bootstrap', {
-          method: 'POST',
-          body: JSON.stringify({
-            full_name: regName.trim(),
-            requested_role: 'patient',
-            phone: regPhone.trim(),
-          }),
-        });
+        const token = data.session.access_token;
         authenticated = true;
-        await loadData();
+        profile.full_name = regName.trim();
+        profile.phone = regPhone.trim();
+
+        // Sync phone/name via backend using the fresh token directly (avoids getSession race)
+        await apiRequest(
+          '/auth/bootstrap',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              full_name: regName.trim(),
+              requested_role: 'patient',
+              phone: regPhone.trim(),
+            }),
+          },
+          token,
+        ).catch(() => {
+          // Non-fatal: Step 3 Profile form will save these details as well
+        });
+
+        await loadData(token);
         wizardStep = triageLevel === 'emergency' ? 4 : 3;
       } else {
-        successMsg = 'Account created! Please confirm your email, then sign in as Returning Patient.';
+        successMsg = isHindi()
+          ? 'खाता बन गया! कृपया ईमेल सत्यापित करके साइन इन करें।'
+          : 'Account created! Please confirm your email, then sign in as Returning Patient.';
         authMode = 'returning';
       }
     } catch (err: any) {
@@ -310,11 +353,11 @@
     voiceController?.stop();
   });
 
-  async function loadData() {
+  async function loadData(tokenOverride?: string) {
     loading = true;
     errorMsg = '';
     try {
-      const me = await apiRequest('/auth/me');
+      const me = await apiRequest('/auth/me', {}, tokenOverride);
       if (me.role !== 'patient') {
         errorMsg = `You are currently signed in as "${me.role}" (${me.email}). Click Sign out in the top bar and sign in with a Patient account to use the Patient Kiosk.`;
         loading = false;
@@ -322,8 +365,8 @@
       }
 
       const [prof, myIntakes] = await Promise.all([
-        apiRequest('/patients/profile'),
-        apiRequest('/intakes/my'),
+        apiRequest('/patients/profile', {}, tokenOverride),
+        apiRequest('/intakes/my', {}, tokenOverride),
       ]);
       profile = {
         full_name: prof.full_name || '',

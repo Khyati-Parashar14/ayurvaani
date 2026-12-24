@@ -1,31 +1,60 @@
-# AyurVaani — AI-Assisted Healthcare Platform
+# AyurVaani — AI-Assisted Healthcare Intake & Triage Platform
 
-AyurVaani connects **Patients**, **Doctors**, and **Administrators** in a centralized intake, voice-guided symptom collection, report management, and AI-assisted documentation workflow.
+AyurVaani connects **Patients** and **Clinicians** in a voice-first OPD intake, emergency triage, visit token generation, medical report management, and Gemini AI-assisted documentation workflow.
 
-## Features Implemented
-- **Supabase Auth, PostgreSQL & Private Storage**: Role-based access (`patient`, `doctor`, `admin`) with Row-Level Security (RLS) and private `medical-reports` storage bucket.
-- **Post-Intake Token Generation**: Atomically generates a unique daily visit token (`AV-YYYYMMDD-NNNN`) via PostgreSQL trigger (`trg_assign_encounter_token`) when a patient completes intake.
-- **Voice Command & Dictation Mode**: Browser Web Speech API (`en-IN` and `hi-IN`) for dictating answers and navigating questions using voice commands (`next`, `previous`, `clear`, `repeat`, `submit` and Hindi equivalents).
-- **Gemini AI-Assisted Summarization**: Server-side NestJS integration with Google Gemini API producing structured clinical documentation summaries with explicit non-diagnostic disclaimers.
-- **Doctor Approval Workflow**: Admin portal to approve/reject doctor registrations before doctors can access patient records.
-- **Docker Containerization**: Multi-stage Dockerfiles for NestJS (`backend/`) and SvelteKit (`frontend/`) orchestrated via `docker-compose.yml`.
+## Implemented Features
+- **Supabase Auth, PostgreSQL & Private Storage**: Role-based access (`patient`, `doctor`) with Row-Level Security (RLS) and private `medical-reports` storage bucket.
+- **7-Step Guided Patient Kiosk**: `Language (English / हिन्दी)` → `Login (New / Returning Patient, optional Email ID)` → `Profile & Consent` → `Voice & Touch Interview` → `Documents & AV-Token` → `AI Summary` → `Done`.
+- **Emergency Triage Desk**: Fast-track `/patient?triage=emergency` intake that flags encounters (`is_emergency = true`, `triage_level = 'emergency'`) and pins them to the top of the Physician Dashboard.
+- **Atomic Visit Token Generation**: PostgreSQL trigger (`trg_assign_encounter_token`) assigns sequential daily tokens (`AV-YYYYMMDD-NNNN`).
+- **Voice Command & Dictation Mode**: Browser Web Speech API (`en-IN` and `hi-IN`) with automatic mic pause during question readback and hands-free commands (`next`, `previous`, `clear`, `repeat`, `submit`).
+- **Gemini AI-Assisted Summarization**: Server-side NestJS integration with Google Gemini API producing structured clinical drafts with non-diagnostic disclaimers.
 
-## Quick Start (Docker Compose)
+---
 
-1. Copy `.env.example` to `.env` and fill in `SUPABASE_SERVICE_ROLE_KEY` and `GEMINI_API_KEY`:
-   ```bash
-   cp .env.example .env
+## 1. Local Docker Deployment
+
+1. Ensure `.env` exists in the project root (copied from `.env.example`) with `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `GEMINI_API_KEY`.
+2. Build and start both containers in detached mode:
+   ```powershell
+   docker compose up --build -d
+   docker compose ps
    ```
-2. Build and start both containers:
-   ```bash
-   docker compose up --build
-   ```
-3. Open the app:
-   - Frontend (SvelteKit): `http://localhost:3000`
-   - Backend Health Check (NestJS): `http://localhost:3001/api/health`
+3. Verify endpoints:
+   - **Frontend (SvelteKit)**: `http://localhost:3000`
+   - **Backend Health (NestJS)**: `http://localhost:3001/api/health`
 
-## Cloud Deployment Notes
-Both `backend` and `frontend` images are stateless and ready for:
-- **AWS**: Push images to Amazon ECR and deploy to ECS Fargate or App Runner.
-- **GCP**: Push images to Artifact Registry and deploy to Cloud Run (`--port 3001` for backend, `--port 3000` for frontend).
-- **Azure**: Push images to Azure Container Registry and deploy to Azure Container Apps.
+---
+
+## 2. Cloud Deployment Options
+
+> **Important**: When deploying to the cloud, update `FRONTEND_URL` (on Backend) and `PUBLIC_API_URL` (on Frontend) to your deployed HTTPS URLs, and add your deployed Frontend URL to **Supabase Dashboard → Authentication → URL Configuration → Redirect URLs**.
+
+### Option A: Google Cloud Run (Fastest)
+```bash
+# 1. Deploy Backend
+gcloud run deploy ayurvaani-backend \
+  --source ./backend \
+  --region asia-south1 \
+  --port 3001 \
+  --allow-unauthenticated \
+  --set-env-vars "SUPABASE_URL=...,SUPABASE_ANON_KEY=...,SUPABASE_SERVICE_ROLE_KEY=...,GEMINI_API_KEY=...,GEMINI_MODEL=gemini-2.5-flash,FRONTEND_URL=https://YOUR_FRONTEND_URL"
+
+# 2. Deploy Frontend (use the backend URL printed above for PUBLIC_API_URL)
+gcloud run deploy ayurvaani-frontend \
+  --source ./frontend \
+  --region asia-south1 \
+  --port 3000 \
+  --allow-unauthenticated \
+  --set-env-vars "PUBLIC_SUPABASE_URL=...,PUBLIC_SUPABASE_ANON_KEY=...,PUBLIC_API_URL=https://YOUR_BACKEND_URL"
+```
+
+### Option B: Azure Container Apps
+```bash
+az containerapp up --name ayurvaani-backend --source ./backend --ingress external --target-port 3001 --env-vars SUPABASE_URL=... SUPABASE_ANON_KEY=... SUPABASE_SERVICE_ROLE_KEY=... GEMINI_API_KEY=... FRONTEND_URL=https://YOUR_FRONTEND_URL
+az containerapp up --name ayurvaani-frontend --source ./frontend --ingress external --target-port 3000 --env-vars PUBLIC_SUPABASE_URL=... PUBLIC_SUPABASE_ANON_KEY=... PUBLIC_API_URL=https://YOUR_BACKEND_URL
+```
+
+### Option C: AWS (Amazon ECR + App Runner / ECS Fargate)
+1. Build and push `ayurvaani-backend` and `ayurvaani-frontend` images to Amazon ECR.
+2. Create two App Runner services (or ECS Fargate tasks) pointing to ports `3001` (backend) and `3000` (frontend) with the environment variables from `.env.example`.

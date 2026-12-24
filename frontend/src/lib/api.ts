@@ -11,23 +11,39 @@ export const apiFetch = apiRequest;
 export async function apiRequest<T = any>(
   path: string,
   options: RequestInit = {},
+  tokenOverride?: string,
 ): Promise<T> {
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-
-  const headers = new Headers(options.headers || {});
-  if (session?.access_token) {
-    headers.set('Authorization', `Bearer ${session.access_token}`);
-  }
-  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+  let token = tokenOverride;
+  if (!token) {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    token = session?.access_token;
   }
 
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    ...options,
-    headers,
-  });
+  const doFetch = async (bearer?: string) => {
+    const headers = new Headers(options.headers || {});
+    if (bearer && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${bearer}`);
+    }
+    if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    return fetch(`${API_BASE}/api${path}`, {
+      ...options,
+      headers,
+    });
+  };
+
+  let res = await doFetch(token);
+
+  // If a session token expired or lagged, refresh once and retry
+  if (res.status === 401 && !tokenOverride) {
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    if (refreshed.session?.access_token) {
+      res = await doFetch(refreshed.session.access_token);
+    }
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
